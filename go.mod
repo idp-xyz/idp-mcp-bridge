@@ -2,11 +2,11 @@ module idp-mcp-bridge
 
 go 1.27.1
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261115193255-739070949446
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
