@@ -119,7 +119,8 @@ type Store interface {
 
 	// DeleteMemberStates removes a member's pending authorizations (the member left).
 	DeleteMemberStates(ctx context.Context, tenant, member string) (int, error)
-	// Members lists the distinct (tenant, member) of the members' own grants (not the reviewer accounts'), for the reconciliation.
+	// Members lists the distinct (tenant, member) the store holds something of, for the reconciliation: those with grants of their own (not
+	// the reviewer accounts') and those with nothing but unconfirmed revocations (ADR-0001 D44).
 	Members(ctx context.Context) ([][2]string, error)
 	// Authorizers lists the distinct authorized_by (tenant/member, as stored) of the reviewer grants not yet marked: the operators whose
 	// departure matters although they may hold no member grant of their own.

@@ -487,6 +487,26 @@ func TestTheStoreKnowsWhoTheMembersAreAndForgetsAMembersPendingAuthorizationsAnd
 	}
 }
 
+// A member whose only trace is a revocation that was never confirmed (the grant is gone since the disconnect) is one of the members the
+// reconciliation walks (ADR-0001 D44): nobody would find the row after they left.
+func TestTheMembersIncludeThoseWithNothingButAnUnconfirmedRevocation(t *testing.T) {
+	for name, mk := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			s, _ := mk()
+			_ = s.Put(ctx, grant("acme", "bob", "notes"))
+			for _, k := range []grants.Key{{Tenant: "acme", Member: "bob", Connection: "crm"}, {Tenant: "acme", Member: "carol", Connection: "notes"}, {Tenant: "acme", Member: "carol", Connection: "crm"}, {Tenant: "other", Member: "bob", Connection: "notes"}} {
+				if err := s.PutUnconfirmed(ctx, k, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ms, err := s.Members(ctx)
+			if err != nil || len(ms) != 3 || ms[0] != [2]string{"acme", "bob"} || ms[1] != [2]string{"acme", "carol"} || ms[2] != [2]string{"other", "bob"} {
+				t.Fatalf("each member once, in order: %v %v", ms, err)
+			}
+		})
+	}
+}
+
 // One at a time, across replicas.
 func TestTheLockIsHeldByOneAtATimeAcrossReplicas(t *testing.T) {
 	for name, mk := range stores(t) {

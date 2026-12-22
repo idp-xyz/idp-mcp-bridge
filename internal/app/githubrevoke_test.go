@@ -218,8 +218,8 @@ func TestTheReviewerAccountAndTheOperatorsRevokeUseGitHubsAPIToo(t *testing.T) {
 		t.Fatalf("%+v", reqs)
 	}
 	r.connect("carol")
-	if n, err := r.svc.RevokeMember(context.Background(), "acme", "carol", ""); err != nil || n != 1 || len(r.gh.Requests()) != 2 {
-		t.Fatalf("%d %v %d", n, err, len(r.gh.Requests()))
+	if res, err := r.svc.RevokeMember(context.Background(), "acme", "carol", ""); err != nil || res.GrantsRemoved != 1 || len(r.gh.Requests()) != 2 {
+		t.Fatalf("%+v %v %d", res, err, len(r.gh.Requests()))
 	}
 }
 

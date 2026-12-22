@@ -442,7 +442,7 @@ func (s *PG) DeleteMemberStates(ctx context.Context, tenant, member string) (int
 func (s *PG) Members(ctx context.Context) ([][2]string, error) {
 	ctx, cancel := s.ctx(ctx)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT tenant, member FROM grants WHERE NOT reviewer ORDER BY tenant, member`)
+	rows, err := s.pool.Query(ctx, `SELECT tenant, member FROM grants WHERE NOT reviewer UNION SELECT tenant, member FROM unconfirmed_revocations ORDER BY tenant, member`)
 	if err != nil {
 		return nil, err
 	}

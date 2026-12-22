@@ -436,9 +436,9 @@ func TestTheOperatorRevokesAMembersGrantsOrAConnectionsAndAnAutomaticOffboarding
 		r.connect(m)
 	}
 	rt := r.as.RefreshTokenOf("bob")
-	n, err := r.svc.RevokeMember(context.Background(), "acme", "bob", "")
-	if err != nil || n != 1 || !r.as.Revoked(rt) {
-		t.Fatalf("%d %v", n, err)
+	res, err := r.svc.RevokeMember(context.Background(), "acme", "bob", "")
+	if err != nil || res.GrantsRemoved != 1 || !r.as.Revoked(rt) {
+		t.Fatalf("%+v %v", res, err)
 	}
 	if _, err := r.store.Get(context.Background(), bobKey); err == nil {
 		t.Fatal("bob's grant is still there")
@@ -446,10 +446,10 @@ func TestTheOperatorRevokesAMembersGrantsOrAConnectionsAndAnAutomaticOffboarding
 	if _, err := r.store.Get(context.Background(), grants.Key{Tenant: "acme", Member: "carol", Connection: "notes"}); err != nil {
 		t.Fatal("carol's grant went with bob's")
 	}
-	if n, err = r.svc.RevokeMember(context.Background(), "acme", "carol", "another"); err != nil || n != 0 {
-		t.Fatalf("%d %v", n, err)
+	if res, err = r.svc.RevokeMember(context.Background(), "acme", "carol", "another"); err != nil || res.GrantsRemoved != 0 {
+		t.Fatalf("%+v %v", res, err)
 	}
-	if n, err = r.svc.RevokeConnection(context.Background(), "notes"); err != nil || n != 1 {
+	if n, err := r.svc.RevokeConnection(context.Background(), "notes"); err != nil || n != 1 {
 		t.Fatalf("%d %v", n, err)
 	}
 }

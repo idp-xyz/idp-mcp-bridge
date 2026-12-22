@@ -51,12 +51,19 @@ type OffboardRequest struct {
 	Source, Caller string
 }
 
-// OffboardResult says what was done, in counts and nothing else: no token, no address.
+// OffboardResult says what was done, in counts and names of connections and nothing else: no member, no token, no address, nothing a third
+// party answered. The three lists are for whoever has to finish by hand at a third party (ADR-0001 D44); they are never nil.
 type OffboardResult struct {
 	GrantsRemoved     int `json:"grants_removed"`
-	RevocationsFailed int `json:"revocations_failed"`
+	RevocationsFailed int `json:"revocations_failed"` // tokens, not connections; 0 does not mean that everything was revoked: see NotRevocable
 	StatesRemoved     int `json:"-"`
 	ReviewerMarked    int `json:"reviewer_grants_marked"`
+	// Failed: a revocation was tried and failed. NotRevocable: there was nowhere to revoke at (the server has no revocation endpoint, or the
+	// connection is no longer configured with the server that issued the tokens). PreviouslyUnconfirmed: the member had disconnected before,
+	// and that revocation was never confirmed.
+	Failed                []string `json:"failed_connections"`
+	NotRevocable          []string `json:"not_revocable_connections"`
+	PreviouslyUnconfirmed []string `json:"previously_unconfirmed_connections"`
 }
 
 func hashOf(owner string) string {
@@ -64,37 +71,14 @@ func hashOf(owner string) string {
 	return hex.EncodeToString(h[:4])
 }
 
-// Offboard removes everything the bridge holds for a member who left (ADR-0001 D38): on every connection the tokens are revoked at
+// Offboard removes everything the bridge holds for a member who left (ADR-0001 D38, D44): on every connection the tokens are revoked at
 // the third party, where it can be done (the refresh token first), and the grant is deleted whether or not that worked; the
-// member's pending authorizations go; the reviewer accounts the member authorized are marked, never revoked (D40). It is idempotent:
-// a member with nothing to remove, or one removed before, is a success with zeros. It writes the audit line and the counts.
+// member's pending authorizations and unconfirmed revocations go; the reviewer accounts the member authorized are marked, never revoked
+// (D40). It is idempotent: a member with nothing to remove, or one removed before, is a success with zeros. It writes the audit line and the
+// counts, also when a store error stops it half way: what is deleted by then is not found again by the next call.
 func (s *Service) Offboard(ctx context.Context, req OffboardRequest) (OffboardResult, error) {
-	var res OffboardResult
-	gs, err := s.Store.ForMember(ctx, req.Tenant, req.Member)
-	if err != nil {
-		return res, err
-	}
-	who := auth.Subject{Tenant: req.Tenant, Member: req.Member}
-	for _, g := range gs {
-		if req.Connection != "" && g.Connection != req.Connection {
-			continue
-		}
-		if c, ok := s.conn(g.Connection); ok {
-			res.RevocationsFailed += s.revoke(ctx, who, c, g)
-		}
-		if err := s.Store.Delete(ctx, g.Key); err != nil {
-			return res, err
-		}
-		res.GrantsRemoved++
-	}
-	if req.Connection == "" {
-		if res.StatesRemoved, err = s.Store.DeleteMemberStates(ctx, req.Tenant, req.Member); err != nil {
-			return res, err
-		}
-		if res.ReviewerMarked, err = s.Store.MarkAuthorizerLeft(ctx, req.Tenant+"/"+req.Member); err != nil {
-			return res, err
-		}
-	}
+	res := OffboardResult{Failed: []string{}, NotRevocable: []string{}, PreviouslyUnconfirmed: []string{}}
+	err := s.offboard(ctx, req, &res)
 	reason := req.Reason
 	if !Reasons[reason] {
 		reason = ReasonOther
@@ -102,16 +86,76 @@ func (s *Service) Offboard(ctx context.Context, req OffboardRequest) (OffboardRe
 	if s.Log != nil {
 		// the member as the audit line names them everywhere: a hash prefix, never the subject
 		s.Log.Info("audit", "event", "offboard", "tenant", req.Tenant, "member", hashOf(req.Tenant+"/"+req.Member), "reason", reason, "source", req.Source,
-			"caller", req.Caller, "connection", req.Connection, "grants", res.GrantsRemoved, "revocationsFailed", res.RevocationsFailed, "states", res.StatesRemoved)
+			"caller", req.Caller, "connection", req.Connection, "grants", res.GrantsRemoved, "revocationsFailed", res.RevocationsFailed, "states", res.StatesRemoved,
+			"failedConnections", res.Failed, "notRevocableConnections", res.NotRevocable, "previouslyUnconfirmedConnections", res.PreviouslyUnconfirmed,
+			"stopped", err != nil) // stopped: a store error ended it before it was done; the caller, or the next round, does it again
 		if res.ReviewerMarked > 0 {
 			s.Log.Warn("the operator who authorized a reviewer account left: re-authorize it", "tenant", req.Tenant, "accounts", res.ReviewerMarked)
 		}
 	}
-	s.inc("offboard_total", 1, "reason", reason, "source", req.Source)
+	if err == nil {
+		s.inc("offboard_total", 1, "reason", reason, "source", req.Source)
+	}
 	s.inc("offboard_grants_removed_total", res.GrantsRemoved, "reason", reason)
 	s.inc("offboard_revocation_failed_total", res.RevocationsFailed, "reason", reason)
+	s.inc("offboard_not_revocable_total", len(res.NotRevocable), "reason", reason) // connections; which ones is in the audit line, not in a label
 	s.inc("reviewer_authorizer_left_total", res.ReviewerMarked)
-	return res, nil
+	return res, err
+}
+
+// offboard does the work and fills res as it goes, so that res says what was done when it returns an error.
+func (s *Service) offboard(ctx context.Context, req OffboardRequest, res *OffboardResult) error {
+	gs, err := s.Store.ForMember(ctx, req.Tenant, req.Member)
+	if err != nil {
+		return err
+	}
+	departure := req.Connection == ""
+	if departure { // read before anything is deleted: these rows go last, and their names are in the audit line whatever happens until then
+		l, err := s.Store.Unconfirmed(ctx, req.Tenant, req.Member)
+		if err != nil {
+			return err
+		}
+		res.PreviouslyUnconfirmed = append(res.PreviouslyUnconfirmed, l...)
+	}
+	who := auth.Subject{Tenant: req.Tenant, Member: req.Member}
+	for _, g := range gs {
+		if !departure && g.Connection != req.Connection {
+			continue
+		}
+		failed, revocable := 0, false
+		// a token is shown only to the server that issued it (D35), which is not the connection's any more if the issuer was changed
+		if c, ok := s.conn(g.Connection); ok && g.Issuer == c.Authorization.Issuer {
+			failed, revocable = s.revoke(ctx, who, c, g)
+		}
+		res.RevocationsFailed += failed
+		switch {
+		case !revocable:
+			res.NotRevocable = append(res.NotRevocable, g.Connection)
+		case failed > 0:
+			res.Failed = append(res.Failed, g.Connection)
+		}
+		if err := s.Store.Delete(ctx, g.Key); err != nil {
+			return err
+		}
+		res.GrantsRemoved++
+	}
+	if !departure {
+		return nil
+	}
+	if res.StatesRemoved, err = s.Store.DeleteMemberStates(ctx, req.Tenant, req.Member); err != nil {
+		return err
+	}
+	if res.ReviewerMarked, err = s.Store.MarkAuthorizerLeft(ctx, req.Tenant+"/"+req.Member); err != nil {
+		return err
+	}
+	// No one is left to read them (the member's own list was the only reader, D41). Only the rows whose names were read are deleted: one that a
+	// disconnect in this very moment adds is the next round's (Members finds it).
+	for _, c := range res.PreviouslyUnconfirmed {
+		if err := s.Store.ClearUnconfirmed(ctx, owner(who, c)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---- GitHub's revocation (ADR-0001 D42) ----
@@ -208,7 +252,8 @@ type OffboardAPI struct{ S *Service }
 // Offboard implements api.Offboarder.
 func (a OffboardAPI) Offboard(ctx context.Context, r api.OffboardRequest) (api.OffboardResult, error) {
 	res, err := a.S.Offboard(ctx, OffboardRequest{Tenant: r.Tenant, Member: r.Member, Reason: r.Reason, Source: "route", Caller: r.Caller})
-	return api.OffboardResult{GrantsRemoved: res.GrantsRemoved, RevocationsFailed: res.RevocationsFailed, ReviewerMarked: res.ReviewerMarked}, err
+	return api.OffboardResult{GrantsRemoved: res.GrantsRemoved, RevocationsFailed: res.RevocationsFailed, ReviewerMarked: res.ReviewerMarked,
+		Failed: res.Failed, NotRevocable: res.NotRevocable, PreviouslyUnconfirmed: res.PreviouslyUnconfirmed}, err
 }
 
 // AuthorizerLeft is the departure of an operator who holds no grant of his own but authorized a reviewer account (found by the

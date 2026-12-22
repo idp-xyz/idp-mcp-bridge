@@ -264,8 +264,18 @@ func revokeCmd(ctx context.Context, args []string, svc *oauth.Service, stdout io
 		fmt.Fprintf(stdout, "deleted %d grants of connection %s (not revoked at their authorization servers)\n", n, *connection)
 		return err
 	}
-	n, err := svc.RevokeMember(ctx, *tenant, *member, *connection)
-	fmt.Fprintf(stdout, "revoked and deleted %d grants\n", n)
+	res, err := svc.RevokeMember(ctx, *tenant, *member, *connection)
+	fmt.Fprintf(stdout, "revoked and deleted %d grants\n", res.GrantsRemoved)
+	// where a revocation is left to do by hand, under the names of the route's answer (ADR-0001 D44); on an error, what was done until then
+	for _, l := range []struct {
+		name  string
+		conns []string
+	}{{"failed_connections", res.Failed}, {"not_revocable_connections", res.NotRevocable}, {"previously_unconfirmed_connections", res.PreviouslyUnconfirmed}} {
+		if len(l.conns) == 0 {
+			l.conns = []string{"(none)"}
+		}
+		fmt.Fprintf(stdout, "%s: %s\n", l.name, strings.Join(l.conns, ", "))
+	}
 	return err
 }
 

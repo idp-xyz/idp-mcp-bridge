@@ -98,6 +98,7 @@ type orig struct {
 	met   *bridge.Metrics
 	conns []config.Connection
 	open  func() grants.Store
+	extra []string // more test origins (host:port), for a test with a third party or an authorization server of its own
 
 	mu   sync.Mutex
 	seen []string // every answer the bridge gave, for the search for secrets
@@ -158,6 +159,9 @@ func newORig(t *testing.T, o orgOpts) *orig {
 		o.mod(r)
 	}
 	origins := map[string]bool{r.tp.Origin(): true, r.as.Origin(): true, r.gh.Origin(): true, strings.TrimPrefix(r.doc.URL, "http://"): true}
+	for _, o := range r.extra {
+		origins[o] = true
+	}
 	yaml := defaultYAML
 	if o.yaml != nil {
 		yaml = o.yaml

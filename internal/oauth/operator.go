@@ -8,14 +8,14 @@ import (
 	"idp-mcp-bridge/internal/sealer"
 )
 
-// RevokeMember is the operator's removal of a member's grants (or of one connection's): see Offboard. It returns how many grants went.
-func (s *Service) RevokeMember(ctx context.Context, tenant, member, connection string) (int, error) {
-	res, err := s.Offboard(ctx, OffboardRequest{Tenant: tenant, Member: member, Connection: connection, Reason: ReasonOperator, Source: "command"})
-	return res.GrantsRemoved, err
+// RevokeMember is the operator's removal of a member's grants (or of one connection's): see Offboard.
+func (s *Service) RevokeMember(ctx context.Context, tenant, member, connection string) (OffboardResult, error) {
+	return s.Offboard(ctx, OffboardRequest{Tenant: tenant, Member: member, Connection: connection, Reason: ReasonOperator, Source: "command"})
 }
 
 // RevokeConnection deletes every member's grant of a connection that the operator withdrew. Their tokens are not revoked at
 // the authorization server: the grants are not listed by connection, and the connection is usually gone from the file by now.
+// The members' unconfirmed revocations stay: this is not a departure, and the members still read them (ADR-0001 D44).
 func (s *Service) RevokeConnection(ctx context.Context, connection string) (int, error) {
 	return s.Store.DeleteConnection(ctx, connection)
 }

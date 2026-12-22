@@ -107,6 +107,34 @@ func TestTheRevokeCommandTakesAMemberOrAConnectionAndNothingElse(t *testing.T) {
 	}
 }
 
+// The operator who removes a member who left reads where a revocation has to be made by hand (ADR-0001 D44), not only how many grants went.
+func TestTheRevokeCommandPrintsWhichConnectionsWereNotRevoked(t *testing.T) {
+	st := grants.NewMemory()
+	svc := &oauth.Service{Store: st} // no connection is configured: neither grant can be revoked
+	for _, c := range []string{"crm", "notes"} {
+		_ = st.Put(context.Background(), grants.Grant{Key: grants.Key{Tenant: "acme", Member: "bob", Connection: c}})
+	}
+	_ = st.PutUnconfirmed(context.Background(), grants.Key{Tenant: "acme", Member: "bob", Connection: "wiki"}, time.Now())
+	run := func(args ...string) string {
+		var out bytes.Buffer
+		if err := revokeCmd(context.Background(), args, svc, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	const first = "revoked and deleted 1 grants\nfailed_connections: (none)\nnot_revocable_connections: crm\npreviously_unconfirmed_connections: (none)\n"
+	if out := run("--tenant", "acme", "--member", "bob", "--connection", "crm"); out != first {
+		t.Fatalf("%q", out)
+	}
+	if l, _ := st.Unconfirmed(context.Background(), "acme", "bob"); len(l) != 1 {
+		t.Fatalf("one connection is not a departure, and the unconfirmed row went: %v", l)
+	}
+	const all = "revoked and deleted 1 grants\nfailed_connections: (none)\nnot_revocable_connections: notes\npreviously_unconfirmed_connections: wiki\n"
+	if out := run("--tenant", "acme", "--member", "bob"); out != all {
+		t.Fatalf("%q", out)
+	}
+}
+
 func TestTheDatabaseCommandsNeedTheOwnersURLAndNothingElse(t *testing.T) {
 	run := func(env map[string]string, args ...string) (int, string) {
 		var out, errb bytes.Buffer

@@ -234,14 +234,17 @@ func (m *Memory) Members(_ context.Context) ([][2]string, error) {
 	defer m.mu.Unlock()
 	seen := map[[2]string]bool{}
 	var out [][2]string
-	for k := range m.grants {
-		if k.Reviewer {
-			continue
-		}
-		if p := [2]string{k.Tenant, k.Member}; !seen[p] {
+	add := func(k Key) {
+		if p := [2]string{k.Tenant, k.Member}; !k.Reviewer && !seen[p] {
 			seen[p] = true
 			out = append(out, p)
 		}
+	}
+	for k := range m.grants {
+		add(k)
+	}
+	for k := range m.unconf {
+		add(k)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i][0]+"\x00"+out[i][1] < out[j][0]+"\x00"+out[j][1] })
 	return out, nil

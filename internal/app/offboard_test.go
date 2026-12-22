@@ -48,7 +48,7 @@ func twoOAuthConnections(r *orig) string {
 }
 
 // ADR-0001 D38: a service tells the bridge a member left; everything the bridge holds for the member goes, the tokens are revoked at
-// the third party first where it can be done, and the answer is counts.
+// the third party first where it can be done, and the answer is counts and connection names.
 func TestAServiceTellsTheBridgeAMemberLeftAndEverythingOfTheMembersGoes(t *testing.T) {
 	forStores(t, func(t *testing.T, k storeKind) {
 		r := newORig(t, orgOpts{store: k, yaml: twoOAuthConnections})
@@ -63,13 +63,13 @@ func TestAServiceTellsTheBridgeAMemberLeftAndEverythingOfTheMembersGoes(t *testi
 		if code != 200 || m["grants_removed"] != float64(2) || m["revocations_failed"] != float64(0) {
 			t.Fatalf("%d %v", code, m)
 		}
-		for _, key := range []string{"grants_removed", "revocations_failed", "reviewer_grants_marked"} {
+		for _, key := range []string{"grants_removed", "revocations_failed", "reviewer_grants_marked", "failed_connections", "not_revocable_connections", "previously_unconfirmed_connections"} {
 			if _, ok := m[key]; !ok {
 				t.Errorf("no %s in %v", key, m)
 			}
 		}
-		if len(m) != 3 {
-			t.Errorf("the answer is counts and nothing else: %v", m)
+		if len(m) != 6 {
+			t.Errorf("the answer is counts and connection names, and nothing else: %v", m)
 		}
 		if !r.as.Revoked(rt) || !r.as.Revoked(tok) {
 			t.Fatal("bob's tokens are still live at the third party")
@@ -260,8 +260,8 @@ func TestTheOperatorsRevokeCommandIsTheSamePathWithReasonOperator(t *testing.T) 
 	r.as.Revocation = true
 	r.connect("bob")
 	rt := r.as.RefreshTokenOf("bob")
-	if n, err := r.svc.RevokeMember(context.Background(), "acme", "bob", ""); err != nil || n != 1 || !r.as.Revoked(rt) {
-		t.Fatalf("%d %v", n, err)
+	if res, err := r.svc.RevokeMember(context.Background(), "acme", "bob", ""); err != nil || res.GrantsRemoved != 1 || !r.as.Revoked(rt) {
+		t.Fatalf("%+v %v", res, err)
 	}
 	if !strings.Contains(r.metricsText(), `idp_bridge_offboard_total{reason="operator",source="command"} 1`) {
 		t.Fatalf("%s", r.metricsText())

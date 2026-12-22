@@ -297,8 +297,8 @@ func TestDisconnectingTheReviewerAccountRevokesItsTokensAtTheServer(t *testing.T
 	}
 	// the operator offboarding a member does not remove the connection's reviewer account; withdrawing the connection does
 	r.authorizeReviewer("ops")
-	if n, _ := r.svc.RevokeMember(context.Background(), "acme", "ops", ""); n != 0 {
-		t.Fatalf("%d", n)
+	if res, _ := r.svc.RevokeMember(context.Background(), "acme", "ops", ""); res.GrantsRemoved != 0 {
+		t.Fatalf("%d", res.GrantsRemoved)
 	}
 	if _, err := r.store.Get(context.Background(), reviewerGrantKey); err != nil {
 		t.Fatal("RevokeMember removed the reviewer grant")

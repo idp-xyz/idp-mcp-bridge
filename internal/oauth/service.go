@@ -642,11 +642,17 @@ func (s *Service) Disconnect(ctx context.Context, who auth.Subject, id string) e
 	if err != nil {
 		return err
 	}
-	failed := s.revoke(ctx, who, c, g)
+	// a token is shown only to the server that issued it (D35): after the connection's issuer changed there is nowhere to revoke, which the
+	// member has to know as much as a revocation that failed (D44)
+	unconfirmed := g.Issuer != c.Authorization.Issuer
+	if !unconfirmed {
+		failed, _ := s.revoke(ctx, who, c, g)
+		unconfirmed = failed > 0
+	}
 	if err := s.Store.Delete(ctx, g.Key); err != nil {
 		return err
 	}
-	if failed > 0 {
+	if unconfirmed {
 		// the grant is gone whatever the third party said; the member is told it could not be confirmed there (ADR-0001 D42)
 		_ = s.Store.PutUnconfirmed(ctx, g.Key, s.now())
 	}
@@ -681,30 +687,31 @@ func (s *Service) Revoke(ctx context.Context, g grants.Grant) {
 	}
 }
 
-func (s *Service) revoke(ctx context.Context, who auth.Subject, c config.Connection, g grants.Grant, keep ...string) int {
+func (s *Service) revoke(ctx context.Context, who auth.Subject, c config.Connection, g grants.Grant, keep ...string) (failed int, revocable bool) {
 	return s.revokeWith(ctx, who, c, g, false, keep...)
 }
 
-// revokeWith revokes the tokens of a grant, best effort, and returns how many revocations failed (0 if there is nothing to revoke
-// them at). superseded is the revocation of tokens a new grant replaced (ADR-0001 D35), which must not touch the new grant's.
-func (s *Service) revokeWith(ctx context.Context, who auth.Subject, c config.Connection, g grants.Grant, superseded bool, keep ...string) (failed int) {
+// revokeWith revokes the tokens of a grant, best effort, and returns how many revocations failed, and whether there was anywhere to
+// revoke them at: revocable is false, and failed 0, if the server is known to have no revocation endpoint. superseded is the
+// revocation of tokens a new grant replaced (ADR-0001 D35), which must not touch the new grant's.
+func (s *Service) revokeWith(ctx context.Context, who auth.Subject, c config.Connection, g grants.Grant, superseded bool, keep ...string) (failed int, revocable bool) {
 	if c.Authorization.Revocation == config.RevocationGitHub {
-		return s.revokeGitHub(ctx, who, c, g, superseded, keep)
+		return s.revokeGitHub(ctx, who, c, g, superseded, keep), true
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	d, err := s.Disc.Get(ctx, c)
 	if err != nil {
 		s.logf("revocation skipped", who, c, err)
-		return 1
+		return 1, true
 	}
 	if d.AS.RevocationEndpoint == "" {
-		return 0
+		return 0, false
 	}
 	ca, err := s.clientAuth(ctx, c, d)
 	if err != nil {
 		s.logf("revocation skipped", who, c, err)
-		return 1
+		return 1, true
 	}
 	for _, t := range []struct {
 		sealed []byte
@@ -727,7 +734,7 @@ func (s *Service) revokeWith(ctx context.Context, who auth.Subject, c config.Con
 			failed++
 		}
 	}
-	return failed
+	return failed, true
 }
 
 // List is the Workspace's page for the member: each connection with its status. No token, and no address of an authorization

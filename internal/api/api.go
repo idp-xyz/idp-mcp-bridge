@@ -153,11 +153,15 @@ type OffboardRequest struct {
 	Tenant, Member, Reason, Caller string
 }
 
-// OffboardResult is the route's answer: counts, nothing else.
+// OffboardResult is the route's answer: counts and names of connections (ADR-0001 D44), nothing else. An empty list is [], never null.
 type OffboardResult struct {
 	GrantsRemoved     int `json:"grants_removed"`
 	RevocationsFailed int `json:"revocations_failed"`
 	ReviewerMarked    int `json:"reviewer_grants_marked"`
+
+	Failed                []string `json:"failed_connections"`
+	NotRevocable          []string `json:"not_revocable_connections"`
+	PreviouslyUnconfirmed []string `json:"previously_unconfirmed_connections"`
 }
 
 // Offboarder removes what the bridge holds for a member who left.
