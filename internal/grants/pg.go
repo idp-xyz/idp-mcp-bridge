@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,8 +110,26 @@ func latest() int {
 	return m[len(m)-1].version
 }
 
+// missingMigrations names the known migrations that have not run although a later one has. Migrate starts after the newest one
+// that ran, so it would pass over them without a word.
+func missingMigrations(applied []int, known []migration) []string {
+	newest := 0
+	for _, v := range applied {
+		newest = max(newest, v)
+	}
+	var missing []string
+	for _, m := range known {
+		if m.version < newest && !slices.Contains(applied, m.version) {
+			missing = append(missing, m.name)
+		}
+	}
+	return missing
+}
+
 // Migrate applies the pending migrations, one transaction each, serialized by an advisory lock so that replicas that start
 // together cannot interleave (the procedure of idp-web, idp-mcp and idp-host). The role needs the right to create tables.
+// A database that misses an earlier migration is refused and nothing is run: a later one may have changed what the missing one was
+// written for, so a person decides (ADR-0001 D45).
 func Migrate(ctx context.Context, url string) (applied []string, err error) {
 	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
@@ -128,10 +147,15 @@ func Migrate(ctx context.Context, url string) (applied []string, err error) {
 		return nil, err
 	}
 	var current int
-	if err := conn.QueryRow(ctx, `SELECT coalesce(max(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
+	var ran []int
+	if err := conn.QueryRow(ctx, `SELECT coalesce(max(version), 0), array_agg(version) FROM schema_migrations`).Scan(&current, &ran); err != nil {
 		return nil, err
 	}
-	for _, m := range load() {
+	known := load()
+	if missing := missingMigrations(ran, known); len(missing) > 0 {
+		return nil, fmt.Errorf("migrations missing from the database although later ones ran: %s (nothing was applied)", strings.Join(missing, ", "))
+	}
+	for _, m := range known {
 		if m.version <= current {
 			continue
 		}

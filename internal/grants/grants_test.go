@@ -260,6 +260,40 @@ func TestMigrationsAreAppliedOnceByTheOwnerUnderALock(t *testing.T) {
 	}
 }
 
+// ADR-0001 D45: a migration below the newest one that ran, and that has not run, is refused by name, and nothing is run: not the one that is
+// pending either. The refusal says nothing about the URL.
+func TestMigrateRefusesADatabaseWithoutAnEarlierMigrationAndRunsNothing(t *testing.T) {
+	if !pgtest.Enabled() {
+		t.Skip("IDP_TEST_PG_OWNER_URL not set (make test-integration)")
+	}
+	for forget, missing := range map[string]string{`version = 2`: "0002_reviewer_grants.sql", `version IN (1, 3)`: "0001_grants.sql"} {
+		owner, _ := pgtest.Scratch(t)
+		conn, err := pgx.Connect(ctx, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		state := func() (s string) {
+			t.Helper()
+			if err := conn.QueryRow(ctx, `SELECT string_agg(concat_ws(' ', version, name, applied_at), ', ' ORDER BY version) FROM schema_migrations`).Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		if _, err := conn.Exec(ctx, `DELETE FROM schema_migrations WHERE `+forget); err != nil {
+			t.Fatal(err)
+		}
+		before := state()
+		applied, err := grants.Migrate(ctx, owner)
+		if err == nil || err.Error() != "migrations missing from the database although later ones ran: "+missing+" (nothing was applied)" || len(applied) != 0 {
+			t.Fatalf("without %s: applied %v, %v", forget, applied, err)
+		}
+		if after := state(); after != before {
+			t.Fatalf("without %s the refusal changed the database:\n%s\n%s", forget, before, after)
+		}
+	}
+}
+
 // ADR-0001 D25: the server is the least-privilege role. It reads and writes the three tables and can do nothing to the schema.
 func TestTheServiceRoleCanOnlyReadAndWriteTheThreeTablesAndCannotChangeTheSchema(t *testing.T) {
 	if !pgtest.Enabled() {
